@@ -8,16 +8,16 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from memobox.models import Artifact, MemoryMail, SourceRef, VALID_STATUSES
+from memobox._files import load_json
+from memobox.models import VALID_STATUSES, Artifact, MemoryMail, SourceRef
 from memobox.store import JsonMemoBoxStore
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    store = JsonMemoBoxStore(args.store)
-
     try:
+        store = JsonMemoBoxStore(args.store)
         if args.command == "init":
             store.initialize()
             print(f"initialized {store.root}")
@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_verify(store, args)
         if args.command == "rebuild-index":
             return cmd_rebuild_index(store, args)
-    except Exception as exc:
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -120,8 +120,9 @@ def add_write_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--importance", default="normal", choices=["low", "normal", "high", "critical"])
     parser.add_argument("--status", default="inbox", choices=sorted(VALID_STATUSES))
     parser.add_argument("--confidence", type=float, default=1.0)
-    parser.add_argument("--body", default="", help="Expandable memory body/context.")
-    parser.add_argument("--body-file", default="", help="Read expandable memory body from file.")
+    body = parser.add_mutually_exclusive_group()
+    body.add_argument("--body", default="", help="Expandable memory body/context.")
+    body.add_argument("--body-file", default="", help="Read expandable memory body from file.")
     parser.add_argument("--decision", action="append", default=[])
     parser.add_argument("--next-action", action="append", default=[])
     parser.add_argument("--risk", action="append", default=[])
@@ -149,7 +150,7 @@ def add_write_arguments(parser: argparse.ArgumentParser) -> None:
 def cmd_write(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
     body = args.body
     if args.body_file:
-        body = Path(args.body_file).read_text(encoding="utf-8")
+        body = Path(args.body_file).expanduser().read_text(encoding="utf-8")
     mail = MemoryMail(
         id="",
         subject=args.subject,
@@ -193,8 +194,8 @@ def cmd_status(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
 
 def cmd_promote(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
     source = store.open_mail(args.id)
-    project_store_root = store.root.expanduser().resolve()
-    global_store = JsonMemoBoxStore(Path(args.global_store).expanduser().resolve())
+    project_store_root = store.root.resolve()
+    global_store = JsonMemoBoxStore(args.global_store)
     tags = dedupe([*source.tags, "promoted", *args.tag])
     source_refs = [
         *source.source_refs,
@@ -227,14 +228,14 @@ def cmd_promote(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
         valid_until=source.valid_until,
     )
     raw_trace = store.open_raw_trace(source.id) if args.with_raw else None
-    stored = global_store.add_mail(promoted, raw_trace=raw_trace)
+    stored = global_store.add_mail(promoted, raw_trace=raw_trace or None)
     if args.archive_source:
         store.update_status(source.id, "archived")
     payload = {
         "source_id": source.id,
         "promoted_id": stored.id,
         "project_store": str(project_store_root),
-        "global_store": str(global_store.root),
+        "global_store": str(global_store.root.resolve()),
         "archived_source": bool(args.archive_source),
     }
     if args.json:
@@ -255,7 +256,7 @@ def cmd_curate(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
 def cmd_curate_duplicates(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for entry in store.list_index():
-        if args.project and entry.project != args.project:
+        if args.project is not None and entry.project != args.project:
             continue
         identity = (entry.project, normalize_duplicate_key(entry.subject))
         groups[identity].append(entry.to_dict())
@@ -275,10 +276,9 @@ def cmd_curate_duplicates(store: JsonMemoBoxStore, args: argparse.Namespace) -> 
     return 0
 
 
-def cmd_curate_merge(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
-    mails = [store.open_mail(mail_id) for mail_id in args.ids]
+def build_merged_mail(mails: list[MemoryMail], args: argparse.Namespace) -> MemoryMail:
     first = mails[0]
-    merged = MemoryMail(
+    return MemoryMail(
         id="",
         subject=args.subject,
         summary=args.summary,
@@ -286,30 +286,38 @@ def cmd_curate_merge(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
         workspace=args.workspace if args.workspace is not None else first.workspace,
         team=args.team if args.team is not None else first.team,
         role=args.role,
-        tags=dedupe([*parse_csv(args.tags), *(tag for mail in mails for tag in mail.tags), "merged"]),
+        tags=dedupe(
+            [*parse_csv(args.tags), *(tag for mail in mails for tag in mail.tags), "merged"]
+        ),
         participants=dedupe(participant for mail in mails for participant in mail.participants),
         importance=max((mail.importance for mail in mails), key=importance_rank),
         status="inbox",
         confidence=min(mail.confidence for mail in mails),
         context=merge_sections("Memory", [(mail.id, mail.context) for mail in mails]),
         decisions=dedupe(decision for mail in mails for decision in mail.decisions),
-        artifacts=[artifact for mail in mails for artifact in mail.artifacts],
+        artifacts=dedupe(artifact for mail in mails for artifact in mail.artifacts),
         next_actions=dedupe(action for mail in mails for action in mail.next_actions),
         risks=dedupe(risk for mail in mails for risk in mail.risks),
-        source_refs=[
-            *(source_ref for mail in mails for source_ref in mail.source_refs),
-            *(SourceRef(kind="memobox", ref=mail.id, note="merged source") for mail in mails),
-        ],
+        source_refs=dedupe(
+            [
+                *(source_ref for mail in mails for source_ref in mail.source_refs),
+                *(SourceRef(kind="memobox", ref=mail.id, note="merged source") for mail in mails),
+            ]
+        ),
     )
-    stored = store.add_mail(merged)
-    if args.archive_sources:
-        for mail in mails:
-            store.update_status(mail.id, "archived")
+
+
+def cmd_curate_merge(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
+    stored = store.merge_mails(
+        args.ids,
+        lambda mails: build_merged_mail(mails, args),
+        archive_sources=args.archive_sources,
+    )
     if args.json:
         print_json(
             {
                 "merged_id": stored.id,
-                "source_ids": [mail.id for mail in mails],
+                "source_ids": args.ids,
                 "archived_sources": bool(args.archive_sources),
             }
         )
@@ -359,25 +367,25 @@ def dedupe(items: Any) -> list[Any]:
 
 def parse_artifact(value: str) -> Artifact:
     parts = value.split(":", 1)
-    if len(parts) < 2:
+    if len(parts) < 2 or not all(part.strip() for part in parts):
         raise ValueError(f"Artifact must be KIND:URI, got {value!r}")
     return Artifact(kind=parts[0], uri=parts[1])
 
 
 def parse_source_ref(value: str) -> SourceRef:
     parts = value.split(":", 1)
-    if len(parts) < 2:
+    if len(parts) < 2 or not all(part.strip() for part in parts):
         raise ValueError(f"Source ref must be KIND:REF, got {value!r}")
     return SourceRef(kind=parts[0], ref=parts[1])
 
 
 def read_raw_trace(path: str) -> list[dict[str, Any] | str]:
     events: list[dict[str, Any] | str] = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    for line in Path(path).expanduser().read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         try:
-            parsed = json.loads(line)
+            parsed = load_json(line)
         except json.JSONDecodeError:
             events.append(line)
         else:
@@ -389,7 +397,7 @@ def read_raw_trace(path: str) -> list[dict[str, Any] | str]:
 
 
 def print_json(payload: Any) -> None:
-    print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+    print(json.dumps(payload, allow_nan=False, ensure_ascii=False, indent=2, sort_keys=True))
 
 
 def print_verification_report(report: dict[str, Any], action: str) -> None:
