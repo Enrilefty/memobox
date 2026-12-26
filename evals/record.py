@@ -1,47 +1,16 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
 
-try:
-    from evals.summarize import load_runs, load_task_ids, validate_run
-except ModuleNotFoundError:  # Support `python3 evals/record.py ...`.
-    from summarize import load_runs, load_task_ids, validate_run
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-
-@contextlib.contextmanager
-def _exclusive_lock(path: Path):
-    """Hold an adjacent cross-process lock while checking and appending."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
-
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+from evals.summarize import load_task_ids, parse_runs, validate_run
+from memobox._files import atomic_write, file_lock, reject_link
 
 
 def append_run(results: Path, tasks: Path, run: dict[str, Any]) -> dict[str, Any]:
@@ -54,36 +23,28 @@ def append_run(results: Path, tasks: Path, run: dict[str, Any]) -> dict[str, Any
 
     # Do not persist the compatibility-only v0.1 field in new records.
     normalized.pop("used_memory_ids", None)
-    encoded = (json.dumps(normalized, ensure_ascii=False, sort_keys=True) + "\n").encode(
-        "utf-8"
-    )
+    encoded = (
+        json.dumps(normalized, allow_nan=False, ensure_ascii=False, sort_keys=True) + "\n"
+    ).encode("utf-8")
     lock_path = results.with_name(results.name + ".lock")
-    with _exclusive_lock(lock_path):
-        existing = []
-        if results.exists() and results.stat().st_size:
-            existing = load_runs(results)
-        existing_run_ids = {item["run_id"] for item in existing}
-        if normalized["run_id"] in existing_run_ids:
-            raise ValueError(f"duplicate run_id: {normalized['run_id']}")
-        existing_units = {item["context_unit"] for item in existing}
-        if existing_units and normalized["context_unit"] not in existing_units:
-            raise ValueError(
-                "context_unit must match existing runs: "
-                + ", ".join(sorted(existing_units))
-            )
-
-        with results.open("ab+") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            if size:
-                handle.seek(-1, os.SEEK_END)
-                if handle.read(1) != b"\n":
-                    handle.seek(0, os.SEEK_END)
-                    handle.write(b"\n")
-            handle.seek(0, os.SEEK_END)
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
+    results.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(lock_path):
+        reject_link(results)
+        original = results.read_bytes() if results.exists() else b""
+        text = original.decode("utf-8")
+        existing = parse_runs(text) if text.strip() else []
+        run_ids = {normalized["run_id"]}
+        for item in existing:
+            if item["run_id"] in run_ids:
+                raise ValueError(f"duplicate run_id: {item['run_id']}")
+            run_ids.add(item["run_id"])
+            if item["context_unit"] != normalized["context_unit"]:
+                raise ValueError("context_unit must match existing runs")
+        if not existing:
+            original = b""
+        elif not original.endswith(b"\n"):
+            original += b"\n"
+        atomic_write(results, original + encoded)
     return normalized
 
 
@@ -132,11 +93,11 @@ def main(argv: list[str] | None = None) -> int:
         run["notes"] = args.notes
     try:
         recorded = append_run(args.results, args.tasks, run)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     if args.json_output:
-        print(json.dumps(recorded, ensure_ascii=False, sort_keys=True))
+        print(json.dumps(recorded, allow_nan=False, ensure_ascii=False, sort_keys=True))
     else:
         print(f"recorded {recorded['run_id']} -> {args.results}")
     return 0

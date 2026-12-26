@@ -9,6 +9,11 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+# Keep the documented standalone script usable without installing the package.
+if (src := str(Path(__file__).resolve().parents[1] / "src")) not in sys.path:
+    sys.path.insert(0, src)
+
+from memobox._files import JSONSchemaError, load_json
 
 GROUPS = ("A", "B", "C")
 REQUIRED = {
@@ -37,6 +42,8 @@ ALLOWED = REQUIRED | OPTIONAL
 def _require_non_empty_string(value: Any, field: str, location: str) -> None:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{location}: {field} must be a non-empty string")
+    if value != value.strip():
+        raise ValueError(f"{location}: {field} must not have surrounding whitespace")
 
 
 def _require_number(
@@ -48,8 +55,8 @@ def _require_number(
     maximum: float | None = None,
 ) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{location}: {field} must be a number")
-    if not math.isfinite(float(value)):
+        raise JSONSchemaError(f"{location}: {field} must be a number")
+    if abs(value) > sys.float_info.max or not math.isfinite(value):
         raise ValueError(f"{location}: {field} must be finite")
     if float(value) < minimum or (maximum is not None and float(value) > maximum):
         bounds = (
@@ -61,13 +68,13 @@ def _require_number(
 
 
 def _require_non_negative_integer(value: Any, field: str, location: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > sys.float_info.max:
         raise ValueError(f"{location}: {field} must be a non-negative integer")
 
 
 def _memory_ids(value: Any, field: str, location: str) -> list[str]:
     if not isinstance(value, list):
-        raise ValueError(f"{location}: {field} must be an array")
+        raise JSONSchemaError(f"{location}: {field} must be an array")
     for item in value:
         _require_non_empty_string(item, f"{field} item", location)
     if len(set(value)) != len(value):
@@ -79,7 +86,7 @@ def validate_run(value: Any, *, location: str = "run") -> dict[str, Any]:
     """Strictly validate and normalize one run without third-party packages."""
 
     if not isinstance(value, dict):
-        raise ValueError(f"{location}: run must be a JSON object")
+        raise JSONSchemaError(f"{location}: run must be a JSON object")
     missing = REQUIRED - value.keys()
     if missing:
         raise ValueError(f"{location}: missing {', '.join(sorted(missing))}")
@@ -165,11 +172,22 @@ def validate_run(value: Any, *, location: str = "run") -> dict[str, Any]:
 
 
 def load_runs(path: Path) -> list[dict[str, Any]]:
+    return parse_runs(path.read_text(encoding="utf-8"))
+
+
+def parse_runs(text: str) -> list[dict[str, Any]]:
     runs: list[dict[str, Any]] = []
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, line in enumerate(text.split("\n"), 1):
         if not line.strip():
             continue
-        value = json.loads(line)
+        try:
+            value = load_json(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"line {line_number}, column {exc.colno}: invalid JSON ({exc.msg})"
+            ) from exc
+        except (ValueError, RecursionError) as exc:
+            raise ValueError(f"line {line_number}: invalid JSON ({exc})") from exc
         runs.append(validate_run(value, location=f"line {line_number}"))
     if not runs:
         raise ValueError("results file contains no runs")
@@ -177,28 +195,40 @@ def load_runs(path: Path) -> list[dict[str, Any]]:
 
 
 def median(rows: list[dict[str, Any]], key: str) -> float:
-    return float(statistics.median(float(row[key]) for row in rows))
+    value = statistics.median(float(row[key]) for row in rows)
+    if not math.isfinite(value):
+        raise ValueError(f"median {key} exceeds numeric range")
+    return value
 
 
 def load_task_ids(path: Path) -> set[str]:
-    values = json.loads(path.read_text(encoding="utf-8"))
+    values = load_json(path.read_text(encoding="utf-8"))
     if not isinstance(values, list):
-        raise ValueError("tasks file must contain a JSON array")
+        raise JSONSchemaError("tasks file must contain a JSON array")
+    if not values:
+        raise ValueError("tasks file must contain at least one task")
     task_ids: set[str] = set()
     for index, value in enumerate(values, 1):
         if not isinstance(value, dict):
-            raise ValueError(f"task {index} must be a JSON object")
+            raise JSONSchemaError(f"task {index} must be a JSON object")
         task_id = value.get("id")
         _require_non_empty_string(task_id, "id", f"task {index}")
         if task_id in task_ids:
             raise ValueError(f"duplicate task id: {task_id}")
         task_ids.add(task_id)
-    if len(task_ids) != len(values):
-        raise ValueError("every task must have one unique non-empty id")
     return task_ids
 
 
+def percentage(amount: float, baseline: float) -> float | None:
+    if baseline <= 0:
+        return None
+    value = amount / baseline * 100
+    return value if math.isfinite(value) else None
+
+
 def summarize(runs: list[dict[str, Any]], expected_task_ids: set[str]) -> dict[str, Any]:
+    if not expected_task_ids:
+        raise ValueError("expected at least one task")
     by_group: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_task: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(
         lambda: defaultdict(list)
@@ -230,10 +260,6 @@ def summarize(runs: list[dict[str, Any]], expected_task_ids: set[str]) -> dict[s
                 f"task {task_id!r} must have equal paired A/B/C runs; got {counts}"
             )
 
-    missing_groups = [group for group in GROUPS if not by_group[group]]
-    if missing_groups:
-        raise ValueError(f"missing groups: {', '.join(missing_groups)}")
-
     metrics: dict[str, dict[str, Any]] = {}
     for group in GROUPS:
         rows = by_group[group]
@@ -256,22 +282,22 @@ def summarize(runs: list[dict[str, Any]], expected_task_ids: set[str]) -> dict[s
     )
     best_correctness = max(metrics["A"]["mean_correctness"], metrics["B"]["mean_correctness"])
     c_metrics = metrics["C"]
-    saved_seconds = max(0.0, best_time - c_metrics["median_evidence_seconds"])
-    time_reduction = (saved_seconds / best_time * 100) if best_time else 0.0
-    command_reduction = (
-        (best_commands - c_metrics["median_investigation_commands"]) / best_commands * 100
-        if best_commands
-        else 0.0
+    saved_seconds = best_time - c_metrics["median_evidence_seconds"]
+    time_reduction = percentage(saved_seconds, best_time)
+    command_reduction = percentage(
+        best_commands - c_metrics["median_investigation_commands"], best_commands
     )
-    maintenance_ratio = (
-        c_metrics["median_maintenance_seconds"] / saved_seconds * 100 if saved_seconds else float("inf")
-    )
+    maintenance_ratio = percentage(c_metrics["median_maintenance_seconds"], saved_seconds)
     checks = {
-        "evidence_time_reduction_at_least_25pct": time_reduction >= 25,
-        "investigation_command_reduction_at_least_30pct": command_reduction >= 30,
+        "evidence_time_reduction_at_least_25pct": time_reduction is not None
+        and time_reduction >= 25,
+        "investigation_command_reduction_at_least_30pct": (
+            command_reduction is not None and command_reduction >= 30
+        ),
         "correctness_no_regression": c_metrics["mean_correctness"] >= best_correctness,
         "zero_stale_memory_misuse": c_metrics["stale_memory_misuses"] == 0,
-        "maintenance_below_20pct_of_saved_time": maintenance_ratio < 20,
+        "maintenance_below_20pct_of_saved_time": maintenance_ratio is not None
+        and maintenance_ratio < 20,
     }
     return {
         "groups": metrics,
@@ -284,6 +310,10 @@ def summarize(runs: list[dict[str, Any]], expected_task_ids: set[str]) -> dict[s
         "checks": checks,
         "passes": all(checks.values()),
     }
+
+
+def format_percentage(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.1f}%"
 
 
 def render_text(report: dict[str, Any]) -> str:
@@ -300,10 +330,10 @@ def render_text(report: dict[str, Any]) -> str:
     comparison = report["comparison"]
     lines.append(
         "C vs best A/B: "
-        f"evidence={comparison['evidence_time_reduction_pct']:.1f}% faster, "
-        f"commands={comparison['investigation_command_reduction_pct']:.1f}% fewer, "
+        f"evidence reduction={format_percentage(comparison['evidence_time_reduction_pct'])}, "
+        f"command reduction={format_percentage(comparison['investigation_command_reduction_pct'])}, "
         f"correctness_delta={comparison['correctness_delta']:+.2f}, "
-        f"maintenance={comparison['maintenance_pct_of_saved_time']:.1f}% of saved time"
+        f"maintenance={format_percentage(comparison['maintenance_pct_of_saved_time'])} of saved time"
     )
     for name, passed in report["checks"].items():
         lines.append(f"{'PASS' if passed else 'FAIL'} {name}")
@@ -324,11 +354,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         report = summarize(load_runs(args.results), load_task_ids(args.tasks))
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+        print(json.dumps(report, allow_nan=False, ensure_ascii=False, indent=2, sort_keys=True))
     else:
         print(render_text(report))
     return 0 if report["passes"] else 1
