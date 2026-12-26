@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
-import math
-import re
 from typing import Any, Literal
+
+from memobox._files import JSONSchemaError
 
 MemoryStatus = Literal["inbox", "pinned", "archived", "stale", "needs_review"]
 Importance = Literal["low", "normal", "high", "critical"]
@@ -12,6 +13,68 @@ SCHEMA_VERSION = 2
 VALID_STATUSES = {"inbox", "pinned", "archived", "stale", "needs_review"}
 VALID_IMPORTANCE = {"low", "normal", "high", "critical"}
 ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MAIL_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+DEVICE_STEM = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", re.IGNORECASE)
+
+
+def validate_mail_id(mail_id: str) -> None:
+    if not isinstance(mail_id, str) or not MAIL_ID_PATTERN.fullmatch(mail_id):
+        raise ValueError(
+            "Memory mail id must be 1-128 ASCII characters, start with an "
+            "alphanumeric character, and contain only letters, numbers, '.', '_' or '-'"
+        )
+    if DEVICE_STEM.fullmatch(mail_id.partition(".")[0]):
+        raise ValueError("Memory mail id uses a reserved device name")
+
+
+def _text(data: dict[str, Any], key: str, *, required: bool = False) -> str:
+    if not isinstance(data, dict):
+        raise JSONSchemaError("Expected a JSON object")
+    value = data.get(key, "")
+    if not isinstance(value, str) or (required and not value.strip()):
+        raise ValueError(f"Invalid string field: {key}")
+    return value
+
+
+def _array(data: dict[str, Any], key: str) -> list[Any]:
+    value = data.get(key, [])
+    if not isinstance(value, list):
+        raise JSONSchemaError(f"{key} must be a JSON array")
+    return value
+
+
+def _strings(data: dict[str, Any], key: str) -> list[str]:
+    values = _array(data, key)
+    if any(not isinstance(item, str) for item in values):
+        raise ValueError(f"{key} must contain only strings")
+    return list(values)
+
+
+def _metadata(data: dict[str, Any]) -> dict[str, Any]:
+    fields = {
+        key: _text(data, key, required=True)
+        for key in ("id", "subject", "summary", "created_at", "updated_at")
+    }
+    version = data.get("schema_version", SCHEMA_VERSION)
+    if type(version) is not int or version not in (1, SCHEMA_VERSION):
+        raise ValueError("Unsupported schema_version")
+    for key in ("created_at", "updated_at"):
+        validate_iso_date_or_datetime(fields[key], key)
+        if ISO_DATE_PATTERN.fullmatch(fields[key]):
+            raise ValueError(f"{key} must include a time and timezone")
+    return {
+        **fields,
+        "schema_version": version,
+        **{key: _text(data, key) for key in ("project", "workspace", "team", "role")},
+        **{key: _strings(data, key) for key in ("tags", "participants", "supersedes")},
+        "importance": data.get("importance", "normal"),
+        "status": data.get("status", "inbox"),
+        "confidence": data.get("confidence", 1.0),
+        **{
+            key: None if data.get(key) == "" else data.get(key)
+            for key in ("last_verified_at", "valid_until")
+        },
+    }
 
 
 def utc_now_iso() -> str:
@@ -25,11 +88,11 @@ class Artifact:
     title: str = ""
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Artifact":
+    def from_dict(cls, data: dict[str, Any]) -> Artifact:
         return cls(
-            kind=str(data.get("kind", "")),
-            uri=str(data.get("uri", "")),
-            title=str(data.get("title", "")),
+            kind=_text(data, "kind", required=True),
+            uri=_text(data, "uri", required=True),
+            title=_text(data, "title"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -43,11 +106,11 @@ class SourceRef:
     note: str = ""
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "SourceRef":
+    def from_dict(cls, data: dict[str, Any]) -> SourceRef:
         return cls(
-            kind=str(data.get("kind", "")),
-            ref=str(data.get("ref", "")),
-            note=str(data.get("note", "")),
+            kind=_text(data, "kind", required=True),
+            ref=_text(data, "ref", required=True),
+            note=_text(data, "note"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -84,33 +147,8 @@ class IndexEntry:
         validate_iso_date_or_datetime(self.valid_until, "valid_until")
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "IndexEntry":
-        status = str(data.get("status", "inbox"))
-        importance = str(data.get("importance", "normal"))
-        confidence = data.get("confidence", 1.0)
-        validate_status(status)
-        validate_importance(importance)
-        validate_confidence(confidence)
-        return cls(
-            schema_version=int(data.get("schema_version", SCHEMA_VERSION)),
-            id=str(data["id"]),
-            subject=str(data.get("subject", "")),
-            summary=str(data.get("summary", "")),
-            project=str(data.get("project", "")),
-            workspace=str(data.get("workspace", "")),
-            team=str(data.get("team", "")),
-            role=str(data.get("role", "")),
-            tags=[str(item) for item in data.get("tags", [])],
-            participants=[str(item) for item in data.get("participants", [])],
-            importance=importance,  # type: ignore[arg-type]
-            status=status,  # type: ignore[arg-type]
-            confidence=float(confidence),
-            created_at=str(data.get("created_at") or utc_now_iso()),
-            updated_at=str(data.get("updated_at") or utc_now_iso()),
-            supersedes=parse_supersedes(data.get("supersedes", [])),
-            last_verified_at=parse_optional_string(data.get("last_verified_at"), "last_verified_at"),
-            valid_until=parse_optional_string(data.get("valid_until"), "valid_until"),
-        )
+    def from_dict(cls, data: dict[str, Any]) -> IndexEntry:
+        return cls(**_metadata(data))
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -154,44 +192,19 @@ class MemoryMail:
         validate_iso_date_or_datetime(self.valid_until, "valid_until")
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "MemoryMail":
-        status = str(data.get("status", "inbox"))
-        importance = str(data.get("importance", "normal"))
-        confidence = data.get("confidence", 1.0)
-        validate_status(status)
-        validate_importance(importance)
-        validate_confidence(confidence)
+    def from_dict(cls, data: dict[str, Any]) -> MemoryMail:
         return cls(
-            schema_version=int(data.get("schema_version", SCHEMA_VERSION)),
-            id=str(data["id"]),
-            subject=str(data.get("subject", "")),
-            summary=str(data.get("summary", "")),
-            project=str(data.get("project", "")),
-            workspace=str(data.get("workspace", "")),
-            team=str(data.get("team", "")),
-            role=str(data.get("role", "")),
-            tags=[str(item) for item in data.get("tags", [])],
-            participants=[str(item) for item in data.get("participants", [])],
-            importance=importance,  # type: ignore[arg-type]
-            status=status,  # type: ignore[arg-type]
-            confidence=float(confidence),
-            created_at=str(data.get("created_at") or utc_now_iso()),
-            updated_at=str(data.get("updated_at") or utc_now_iso()),
-            context=str(data.get("context", "")),
-            decisions=[str(item) for item in data.get("decisions", [])],
-            artifacts=[Artifact.from_dict(item) for item in data.get("artifacts", [])],
-            next_actions=[str(item) for item in data.get("next_actions", [])],
-            risks=[str(item) for item in data.get("risks", [])],
-            source_refs=[SourceRef.from_dict(item) for item in data.get("source_refs", [])],
-            supersedes=parse_supersedes(data.get("supersedes", [])),
-            last_verified_at=parse_optional_string(data.get("last_verified_at"), "last_verified_at"),
-            valid_until=parse_optional_string(data.get("valid_until"), "valid_until"),
+            **_metadata(data),
+            context=_text(data, "context"),
+            decisions=_strings(data, "decisions"),
+            artifacts=[Artifact.from_dict(item) for item in _array(data, "artifacts")],
+            next_actions=_strings(data, "next_actions"),
+            risks=_strings(data, "risks"),
+            source_refs=[SourceRef.from_dict(item) for item in _array(data, "source_refs")],
         )
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
-        data["artifacts"] = [artifact.to_dict() for artifact in self.artifacts]
-        data["source_refs"] = [source_ref.to_dict() for source_ref in self.source_refs]
         omit_empty_optional_fields(data)
         return data
 
@@ -219,45 +232,32 @@ class MemoryMail:
 
 
 def validate_status(status: str) -> None:
-    if status not in VALID_STATUSES:
+    if not isinstance(status, str) or status not in VALID_STATUSES:
         allowed = ", ".join(sorted(VALID_STATUSES))
         raise ValueError(f"Invalid memory status {status!r}. Expected one of: {allowed}")
 
 
 def validate_importance(importance: str) -> None:
-    if importance not in VALID_IMPORTANCE:
+    if not isinstance(importance, str) or importance not in VALID_IMPORTANCE:
         allowed = ", ".join(sorted(VALID_IMPORTANCE))
         raise ValueError(f"Invalid importance {importance!r}. Expected one of: {allowed}")
 
 
 def validate_confidence(confidence: float) -> None:
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        raise JSONSchemaError("Confidence must be a finite number between 0.0 and 1.0")
+    if not 0.0 <= confidence <= 1.0:
         raise ValueError("Confidence must be a finite number between 0.0 and 1.0")
-    if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
-        raise ValueError("Confidence must be a finite number between 0.0 and 1.0")
-
-
-def parse_supersedes(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        raise ValueError("supersedes must be a JSON array of memory mail ids")
-    supersedes = list(value)
-    validate_supersedes(supersedes)
-    return supersedes
 
 
 def validate_supersedes(supersedes: list[str]) -> None:
-    if not isinstance(supersedes, list) or any(
-        not isinstance(mail_id, str) or not mail_id for mail_id in supersedes
-    ):
-        raise ValueError("supersedes must be a list of non-empty memory mail ids")
-
-
-def parse_optional_string(value: Any, field_name: str) -> str | None:
-    if value is None or value == "":
-        return None
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be an ISO 8601 date or timezone-aware datetime")
-    return value
+    if not isinstance(supersedes, list):
+        raise JSONSchemaError("supersedes must be a list of memory mail ids")
+    for mail_id in supersedes:
+        try:
+            validate_mail_id(mail_id)
+        except ValueError as exc:
+            raise ValueError(f"Invalid supersedes id: {exc}") from exc
 
 
 def validate_iso_date_or_datetime(value: str | None, field_name: str) -> None:
@@ -269,15 +269,13 @@ def validate_iso_date_or_datetime(value: str | None, field_name: str) -> None:
         if ISO_DATE_PATTERN.fullmatch(value):
             date.fromisoformat(value)
             return
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError as exc:
         raise ValueError(
             f"{field_name} must be an ISO 8601 date or timezone-aware datetime"
         ) from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError(
-            f"{field_name} datetime must include a timezone offset or Z suffix"
-        )
+        raise ValueError(f"{field_name} datetime must include a timezone offset or Z suffix")
 
 
 def omit_empty_optional_fields(data: dict[str, Any]) -> None:
