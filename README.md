@@ -354,10 +354,13 @@ memobox --store .memobox promote <memory-id> \
 memobox --store .memobox curate duplicates --json
 memobox --store .memobox curate merge <id-a> <id-b> \
   --subject "Merged README homepage guidance" \
-  --summary "Merged duplicate README optimization memories."
+  --summary "Merged duplicate README optimization memories." \
+  --valid-until 2028-03-01
 memobox --store .memobox status <id> stale
 memobox --store .memobox status <id> pinned
 ```
+
+可选参数 `--valid-until` 用于设置合并后记忆的复查日期。可填写 ISO 8601 日期或带时区的日期时间。省略时，即使来源记忆有复查日期，合并后的记忆也不会继承。该日期不会更改访问权限或状态，也不会自动安排复查。
 
 ## Claude Code / Codex Plugin
 

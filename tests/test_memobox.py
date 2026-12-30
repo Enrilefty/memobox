@@ -316,6 +316,47 @@ def test_curate_duplicates_and_merge(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert store.open_mail("task-2").status == "archived"
 
 
+@pytest.mark.parametrize("deadline", [None, "2028-03-01", "2028-03-01T09:30:00+05:30"])
+def test_curate_merge_review_deadline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], deadline: str | None
+) -> None:
+    store = JsonMemoBoxStore(tmp_path / "project")
+    store.add_mail(make_mail(1, valid_until="2027-01-01"))
+    store.add_mail(make_mail(2, valid_until="2027-02-01"))
+    args = [
+        "--store", str(store.root), "curate", "merge", "task-1", "task-2",
+        "--subject", "Combined", "--summary", "Two related tasks", "--no-archive-sources",
+    ]
+    if deadline is not None:
+        args.extend(["--valid-until", deadline])
+
+    assert main(args) == 0
+    merged_id = capsys.readouterr().out.strip()
+    assert store.open_mail(merged_id).valid_until == deadline
+    assert store.get_index_entry(merged_id).valid_until == deadline
+    assert store.open_mail(merged_id).status == "inbox"
+    assert store.open_mail("task-1").status == "inbox"
+    assert store.open_mail("task-2").status == "inbox"
+
+
+@pytest.mark.parametrize("deadline", ["2027-02-29", "2028-03-01T09:30:00", ""])
+def test_curate_merge_invalid_deadline_leaves_store_unchanged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], deadline: str
+) -> None:
+    store = JsonMemoBoxStore(tmp_path / "project")
+    store.add_mail(make_mail(1))
+    store.add_mail(make_mail(2))
+    before = {p: p.read_bytes() for p in store.root.rglob("*.json")}
+
+    result = main([
+        "--store", str(store.root), "curate", "merge", "task-1", "task-2",
+        "--subject", "Combined", "--summary", "Two related tasks", "--valid-until", deadline,
+    ])
+    assert result == 1
+    assert "valid_until" in capsys.readouterr().err
+    assert {p: p.read_bytes() for p in store.root.rglob("*.json")} == before
+
+
 def test_curate_duplicates_does_not_mix_colon_separated_projects(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

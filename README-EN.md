@@ -352,10 +352,13 @@ Curate memory:
 memobox --store .memobox curate duplicates --json
 memobox --store .memobox curate merge <id-a> <id-b> \
   --subject "Merged README homepage guidance" \
-  --summary "Merged duplicate README optimization memories."
+  --summary "Merged duplicate README optimization memories." \
+  --valid-until 2028-03-01
 memobox --store .memobox status <id> stale
 memobox --store .memobox status <id> pinned
 ```
+
+The optional `--valid-until` sets a review date for the merged memory. Use an ISO 8601 date or a datetime with a time zone. If you omit it, the merged memory has no deadline, even if its sources do. The date does not change access or status or schedule a review.
 
 ## Claude Code / Codex Plugin
 

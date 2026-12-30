@@ -90,6 +90,10 @@ def build_parser() -> argparse.ArgumentParser:
     merge.add_argument("--team")
     merge.add_argument("--role", default="memory-curator")
     merge.add_argument("--tags", default="")
+    merge.add_argument(
+        "--valid-until",
+        help="ISO 8601 date or timezone-aware datetime after which the merged memory needs review.",
+    )
     merge.add_argument("--archive-sources", action=argparse.BooleanOptionalAction, default=True)
     merge.add_argument("--json", action="store_true")
 
@@ -289,6 +293,7 @@ def cmd_curate_merge(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
         tags=dedupe([*parse_csv(args.tags), *(tag for mail in mails for tag in mail.tags), "merged"]),
         participants=dedupe(participant for mail in mails for participant in mail.participants),
         importance=max((mail.importance for mail in mails), key=importance_rank),
+        valid_until=args.valid_until,
         status="inbox",
         confidence=min(mail.confidence for mail in mails),
         context=merge_sections("Memory", [(mail.id, mail.context) for mail in mails]),
