@@ -360,6 +360,8 @@ memobox --store .memobox status <id> stale
 memobox --store .memobox status <id> pinned
 ```
 
+在合并命令中加上 `--dry-run --json`，可以预览按首次出现顺序去重的来源 ID、项目、工作区、团队、复查日期和待归档的 ID。省略 `--json` 可查看文本预览。未指定的项目、工作区和团队沿用第一条来源记忆的值，显式传入空字符串则清空对应字段。使用 `--no-archive-sources` 时，待归档列表为空。预览不会创建记忆或生成新 ID，也不会修改来源记忆。
+
 可选参数 `--valid-until` 用于设置合并后记忆的复查日期。可填写 ISO 8601 日期或带时区的日期时间。省略时，即使来源记忆有复查日期，合并后的记忆也不会继承。该日期不会更改访问权限或状态，也不会自动安排复查。
 
 ## Claude Code / Codex Plugin

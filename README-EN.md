@@ -358,6 +358,8 @@ memobox --store .memobox status <id> stale
 memobox --store .memobox status <id> pinned
 ```
 
+Add `--dry-run --json` to the merge command to preview the unique source IDs in first-seen order, project, workspace, team, review date and IDs to archive. Omit `--json` for text. The first source supplies any scope you do not specify. An explicit empty string clears that field. With `--no-archive-sources`, the archive list is empty. The preview creates no memory or ID and leaves the sources unchanged.
+
 The optional `--valid-until` sets a review date for the merged memory. Use an ISO 8601 date or a datetime with a time zone. If you omit it, the merged memory has no deadline, even if its sources do. The date does not change access or status or schedule a review.
 
 ## Claude Code / Codex Plugin

@@ -95,6 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="ISO 8601 date or timezone-aware datetime after which the merged memory needs review.",
     )
     merge.add_argument("--archive-sources", action=argparse.BooleanOptionalAction, default=True)
+    merge.add_argument("--dry-run", action="store_true", help="Preview the merge without writing or archiving memories.")
     merge.add_argument("--json", action="store_true")
 
     verify = subparsers.add_parser(
@@ -306,6 +307,29 @@ def cmd_curate_merge(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
             *(SourceRef(kind="memobox", ref=mail.id, note="merged source") for mail in mails),
         ],
     )
+    source_ids = [mail.id for mail in mails]
+    if args.dry_run:
+        archive_ids = source_ids if args.archive_sources else []
+        if args.json:
+            print_json(
+                {
+                    "dry_run": True,
+                    "source_ids": source_ids,
+                    "project": merged.project,
+                    "workspace": merged.workspace,
+                    "team": merged.team,
+                    "valid_until": merged.valid_until,
+                    "archive_ids": archive_ids,
+                }
+            )
+        else:
+            print("Dry run (no records written)")
+            print(f"Sources: {', '.join(source_ids)}")
+            print(f"project={merged.project!r} workspace={merged.workspace!r} team={merged.team!r}")
+            print(f"valid_until={merged.valid_until!r}")
+            print(f"Archive: {', '.join(archive_ids) or '(none)'}")
+        return 0
+
     stored = store.add_mail(merged)
     if args.archive_sources:
         for mail in mails:
@@ -314,7 +338,7 @@ def cmd_curate_merge(store: JsonMemoBoxStore, args: argparse.Namespace) -> int:
         print_json(
             {
                 "merged_id": stored.id,
-                "source_ids": [mail.id for mail in mails],
+                "source_ids": source_ids,
                 "archived_sources": bool(args.archive_sources),
             }
         )

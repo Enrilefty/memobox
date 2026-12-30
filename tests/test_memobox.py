@@ -340,6 +340,80 @@ def test_curate_merge_review_deadline(
     assert store.open_mail("task-2").status == "inbox"
 
 
+@pytest.mark.parametrize(
+    ("ids", "options", "scope", "archive"),
+    [
+        (["task-1", "task-2", "task-1"], [], ("first", "desk", "blue"), True),
+        (["task-2", "task-1", "task-2"], [], ("second", "lab", "red"), True),
+        (["task-2", "task-1"], ["--project", "", "--workspace", "new", "--team", ""], ("", "new", ""), True),
+        (["task-1", "task-2"], ["--no-archive-sources"], ("first", "desk", "blue"), False),
+    ],
+)
+def test_curate_merge_preview_matches_commit_without_writes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    ids: list[str], options: list[str], scope: tuple[str, str, str], archive: bool,
+) -> None:
+    store = JsonMemoBoxStore(tmp_path / "project")
+    store.add_mail(make_mail(1, project="first", workspace="desk", team="blue"))
+    store.add_mail(make_mail(2, project="second", workspace="lab", team="red"))
+    before = {p: p.read_bytes() for p in store.root.rglob("*.json")}
+    args = [
+        "--store", str(store.root), "curate", "merge", *ids, "--subject", "Combined",
+        "--summary", "Review", "--valid-until", "2028-03-01", "--json", *options,
+    ]
+
+    def unexpected_write(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("A merge preview must not write to the store")
+
+    with monkeypatch.context() as guard:
+        guard.setattr(JsonMemoBoxStore, "add_mail", unexpected_write)
+        guard.setattr(JsonMemoBoxStore, "update_status", unexpected_write)
+        assert main([*args, "--dry-run"]) == 0
+
+    preview = json.loads(capsys.readouterr().out)
+    assert preview == {
+        "dry_run": True,
+        "source_ids": ids[:2],
+        "project": scope[0],
+        "workspace": scope[1],
+        "team": scope[2],
+        "valid_until": "2028-03-01",
+        "archive_ids": ids[:2] if archive else [],
+    }
+    assert {p: p.read_bytes() for p in store.root.rglob("*.json")} == before
+
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["source_ids"] == preview["source_ids"]
+    merged = store.open_mail(result["merged_id"])
+    assert (merged.project, merged.workspace, merged.team) == scope
+    assert merged.valid_until == preview["valid_until"]
+    archived = [i for i in result["source_ids"] if store.open_mail(i).status == "archived"]
+    assert archived == preview["archive_ids"]
+
+
+def test_curate_merge_preview_text_and_validation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    store = JsonMemoBoxStore(tmp_path / "project")
+    store.add_mail(make_mail(1))
+    store.add_mail(make_mail(2))
+    args = [
+        "--store", str(store.root), "curate", "merge", "task-2", "task-1", "task-2",
+        "--subject", "Combined", "--summary", "Review", "--project", "", "--dry-run",
+    ]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "Dry run" in text
+    assert "Sources: task-2, task-1" in text
+    assert "Archive: task-2, task-1" in text
+    assert "project=''" in text and "workspace='/workspace/model-memory'" in text and "team='platform'" in text
+    assert "Long body" not in text
+    assert main([*args, "--valid-until", "invalid"]) == 1
+    assert "valid_until" in capsys.readouterr().err
+    assert main([*args[:4], "missing", *args[4:]]) == 1
+    assert "missing" in capsys.readouterr().err
+    assert len(store.list_index()) == 2
+
+
 def test_curate_merge_deduplicates_repeated_ids(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     store = JsonMemoBoxStore(tmp_path / "project")
     store.add_mail(
