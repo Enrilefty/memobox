@@ -352,6 +352,7 @@ memobox --store .memobox promote <memory-id> \
 
 ```bash
 memobox --store .memobox curate duplicates --json
+memobox --store .memobox curate duplicates --exclude-archived --json
 memobox --store .memobox curate merge <id-a> <id-b> \
   --subject "Merged README homepage guidance" \
   --summary "Merged duplicate README optimization memories." \
@@ -359,6 +360,8 @@ memobox --store .memobox curate merge <id-a> <id-b> \
 memobox --store .memobox status <id> stale
 memobox --store .memobox status <id> pinned
 ```
+
+默认情况下，重复检查包含已归档的记忆。加上 `--exclude-archived` 后，先排除已归档的记忆，再列出仍有至少两条记忆的分组。`inbox`、`pinned`、`stale` 和 `needs_review` 状态的记忆仍参与检查。
 
 在合并命令中加上 `--dry-run --json`，可以预览按首次出现顺序去重的来源 ID、项目、工作区、团队、复查日期和待归档的 ID。省略 `--json` 可查看文本预览。未指定的项目、工作区和团队沿用第一条来源记忆的值，显式传入空字符串则清空对应字段。使用 `--no-archive-sources` 时，待归档列表为空。预览不会创建记忆或生成新 ID，也不会修改来源记忆。
 

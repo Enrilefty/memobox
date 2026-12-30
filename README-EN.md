@@ -350,6 +350,7 @@ Curate memory:
 
 ```bash
 memobox --store .memobox curate duplicates --json
+memobox --store .memobox curate duplicates --exclude-archived --json
 memobox --store .memobox curate merge <id-a> <id-b> \
   --subject "Merged README homepage guidance" \
   --summary "Merged duplicate README optimization memories." \
@@ -357,6 +358,8 @@ memobox --store .memobox curate merge <id-a> <id-b> \
 memobox --store .memobox status <id> stale
 memobox --store .memobox status <id> pinned
 ```
+
+By default, duplicate reviews include archived entries. With `--exclude-archived`, a group appears only if at least two entries remain after skipping archived ones. Inbox, pinned, stale and needs_review entries still count.
 
 Add `--dry-run --json` to the merge command to preview the unique source IDs in first-seen order, project, workspace, team, review date and IDs to archive. Omit `--json` for text. The first source supplies any scope you do not specify. An explicit empty string clears that field. With `--no-archive-sources`, the archive list is empty. The preview creates no memory or ID and leaves the sources unchanged.
 

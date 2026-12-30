@@ -79,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     duplicates = curate_subparsers.add_parser("duplicates", help="List likely duplicate memories by project and subject.")
     duplicates.add_argument("--project", help="Filter by project. Use an empty string for unassigned memories.")
+    duplicates.add_argument("--exclude-archived", action="store_true", help="Skip archived entries before grouping.")
     duplicates.add_argument("--json", action="store_true")
 
     merge = curate_subparsers.add_parser("merge", help="Merge several memory mails into one and archive the sources.")
@@ -261,6 +262,8 @@ def cmd_curate_duplicates(store: JsonMemoBoxStore, args: argparse.Namespace) -> 
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for entry in store.list_index():
         if args.project is not None and entry.project != args.project:
+            continue
+        if args.exclude_archived and entry.status == "archived":
             continue
         identity = (entry.project, normalize_duplicate_key(entry.subject))
         groups[identity].append(entry.to_dict())

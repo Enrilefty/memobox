@@ -548,6 +548,45 @@ def test_curate_duplicates_does_not_mix_colon_separated_projects(
     assert json.loads(capsys.readouterr().out) == []
 
 
+def test_curate_duplicates_excludes_archived_only_on_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = JsonMemoBoxStore(tmp_path / "project")
+    for number, status in enumerate(("archived", "archived", "inbox"), start=1):
+        store.add_mail(make_mail(number, subject="Merged", status=status))
+    store.add_mail(make_mail(4, subject="History", status="archived"))
+    store.add_mail(make_mail(5, subject="History", status="archived"))
+    store.add_mail(make_mail(6, subject="API-Deploy", status="stale"))
+    store.add_mail(make_mail(7, subject="api_deploy", status="needs_review"))
+    store.add_mail(make_mail(8, subject="API DEPLOY", status="archived"))
+    store.add_mail(make_mail(9, project="", subject="API deploy", status="pinned"))
+    store.add_mail(make_mail(10, project="", subject="api deploy", status="inbox"))
+    before = {p: p.read_bytes() for p in store.root.rglob("*.json")}
+
+    args = ["--store", str(store.root), "curate", "duplicates"]
+    assert main([*args, "--json"]) == 0
+    all_groups = json.loads(capsys.readouterr().out)
+    assert [(g["key"], len(g["entries"])) for g in all_groups] == [
+        (":api deploy", 2),
+        ("model-memory:api deploy", 3),
+        ("model-memory:history", 2),
+        ("model-memory:merged", 3),
+    ]
+
+    args.append("--exclude-archived")
+    assert main([*args, "--json"]) == 0
+    active = json.loads(capsys.readouterr().out)
+    assert [g["key"] for g in active] == [":api deploy", "model-memory:api deploy"]
+    assert active[0] == all_groups[0]
+    assert {entry["id"] for entry in active[1]["entries"]} == {"task-6", "task-7"}
+
+    assert main([*args, "--project", ""]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == ":api deploy"
+    assert sorted(lines[1:]) == ["  task-10\tinbox\tapi deploy", "  task-9\tpinned\tAPI deploy"]
+    assert {p: p.read_bytes() for p in store.root.rglob("*.json")} == before
+
+
 def test_curate_duplicates_preserves_same_project_normalization_and_filters(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
