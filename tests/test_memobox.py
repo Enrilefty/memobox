@@ -84,6 +84,42 @@ def test_corrupt_index_raises_useful_error(tmp_path: Path) -> None:
         store.list_index()
 
 
+@pytest.mark.parametrize("option, syntax", [("--artifact", "KIND:URI"), ("--source-ref", "KIND:REF")])
+@pytest.mark.parametrize("value", ["missing", ":notes.md", "  :notes.md", "file:", "thread:  "])
+def test_cli_write_rejects_incomplete_references_before_saving(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str, syntax: str, value: str
+) -> None:
+    root = tmp_path / "memobox"
+    args = ["--store", str(root), "write", "--subject", "Notes", "--summary", "Test"]
+    assert main([*args, option, "file:valid.md", option, value]) == 1
+    assert syntax in capsys.readouterr().err
+    assert not list((root / "mails").glob("*.json"))
+    assert JsonMemoBoxStore(root).list_index() == []
+
+
+def test_cli_write_preserves_reference_targets_after_first_colon(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "memobox"
+    args = ["--store", str(root), "write", "--subject", "Notes", "--summary", "Test"]
+    assert main([
+        *args,
+        "--artifact", "file:notes.md",
+        "--artifact", "url:https://example.org:8443/run:42",
+        "--source-ref", "thread:project:task:2",
+        "--source-ref", r"file:C:\work folder\notes.md",
+    ]) == 0
+    mail = JsonMemoBoxStore(root).open_mail(capsys.readouterr().out.strip())
+    assert [(item.kind, item.uri) for item in mail.artifacts] == [
+        ("file", "notes.md"),
+        ("url", "https://example.org:8443/run:42"),
+    ]
+    assert [(item.kind, item.ref) for item in mail.source_refs] == [
+        ("thread", "project:task:2"),
+        ("file", r"C:\work folder\notes.md"),
+    ]
+
+
 def test_cli_write_then_file_protocol_round_trip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     store_dir = tmp_path / "memobox"
     raw_file = tmp_path / "raw.jsonl"

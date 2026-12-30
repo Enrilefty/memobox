@@ -358,17 +358,17 @@ def dedupe(items: Any) -> list[Any]:
 
 
 def parse_artifact(value: str) -> Artifact:
-    parts = value.split(":", 1)
-    if len(parts) < 2:
-        raise ValueError(f"Artifact must be KIND:URI, got {value!r}")
-    return Artifact(kind=parts[0], uri=parts[1])
+    kind, _, uri = value.partition(":")
+    if not kind.strip() or not uri.strip():
+        raise ValueError("Artifact must be KIND:URI with a non-empty kind and URI")
+    return Artifact(kind=kind, uri=uri)
 
 
 def parse_source_ref(value: str) -> SourceRef:
-    parts = value.split(":", 1)
-    if len(parts) < 2:
-        raise ValueError(f"Source ref must be KIND:REF, got {value!r}")
-    return SourceRef(kind=parts[0], ref=parts[1])
+    kind, _, ref = value.partition(":")
+    if not kind.strip() or not ref.strip():
+        raise ValueError("Source ref must be KIND:REF with a non-empty kind and reference")
+    return SourceRef(kind=kind, ref=ref)
 
 
 def read_raw_trace(path: str) -> list[dict[str, Any] | str]:
